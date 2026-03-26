@@ -91,6 +91,17 @@ Generated Zod schemas from the OpenAPI spec (e.g. `HealthCheckResponse`). Used b
 
 Generated React Query hooks and fetch client from the OpenAPI spec (e.g. `useHealthCheck`, `healthCheck`).
 
+### `artifacts/basketball-game` (`@workspace/basketball-game`)
+
+Hyper-casual vertical basketball mobile game built with Expo React Native + react-native-svg.
+
+- Entry: `app/index.tsx` — full game logic and rendering (single screen)
+- Layout: `app/_layout.tsx` — SafeAreaProvider wrapper (no tab navigation)
+- Colors: `constants/colors.ts` — game palette
+- **Architecture**: Uses `useRef` for all physics/game state, `useState` only for UI. All game logic in a `setInterval` game loop.
+- **Coordinate system**: Ball and hoops stored in world Y (Y increases downward). Camera is `camY` = world Y at top of screen. `screenY = worldY - camY`. Dimensions read via `useWindowDimensions()` hook and stored in `swRef`/`shRef` refs to avoid stale closures.
+- **Key features**: Swipe-to-shoot, single active hoop, combo multiplier (×1/×2/×3/×5), fire ball mode at combo 5+, near-miss detection, particle effects, screen shake (Reanimated), 5 lives system.
+
 ### `scripts` (`@workspace/scripts`)
 
 Utility scripts package. Each script is a `.ts` file in `src/` with a corresponding npm script in `package.json`. Run scripts via `pnpm --filter @workspace/scripts run <script>`. Scripts can import any workspace package (e.g., `@workspace/db`) by adding it as a dependency in `scripts/package.json`.
