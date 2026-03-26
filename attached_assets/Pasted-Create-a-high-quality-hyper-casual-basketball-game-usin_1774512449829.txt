@@ -1,0 +1,161 @@
+Create a high-quality hyper-casual basketball game using Phaser 3 that runs perfectly in the Replit preview window.
+
+The game must be smooth, mobile-friendly, and addictive, with a strong focus on simple controls and satisfying gameplay.
+
+---
+
+🎮 GAME CONCEPT
+
+This is an endless vertical basketball game.
+
+The player shoots a basketball upward and progresses by scoring through hoops.
+
+Each successful basket creates a chain of hoops going upward.
+
+---
+
+🏀 CORE GAMEPLAY
+
+• Player touches/clicks and drags upward to aim
+• Release → ball launches
+• Ball must follow clean, predictable physics (NO random movement)
+
+When the player scores:
+
+• Score increases
+• Camera smoothly moves upward
+• A new hoop spawns above
+• Player continues with the same ball
+• Old hoops move off screen
+
+The game should feel like continuous upward progression
+
+---
+
+🔗 CHAIN HOOP SYSTEM
+
+Implement a chain-based progression system:
+
+• Each successful basket increases a combo counter
+• New hoops spawn in a zig-zag pattern
+• Distance between hoops is consistent but slightly varied
+
+Example:
+
+Hoop appears:
+
+- slightly left
+- then right
+- then center
+
+This creates a natural rhythm.
+
+If the player misses:
+
+• Combo resets
+• Player loses 1 life
+
+---
+
+🎯 BALL PHYSICS
+
+Use Phaser Arcade Physics:
+
+• gravity enabled
+• smooth arc
+• predictable trajectory
+• no randomness
+
+Add slight aim assist when ball is close to hoop.
+
+---
+
+🎥 CAMERA SYSTEM
+
+Camera must:
+
+• smoothly follow the ball upward
+• move upward when player scores
+• create a sense of vertical progression
+
+Use smooth interpolation (lerp).
+
+---
+
+✨ GAME FEEL (VERY IMPORTANT)
+
+When scoring:
+
+• small particle burst
+• slight screen shake
+• quick scale pop effect on hoop
+• combo text appears
+
+Ball should have:
+
+• subtle trail effect
+
+---
+
+🎯 PERFECT SHOT
+
+If the ball goes through the center of the hoop:
+
+• show "PERFECT" text
+• give bonus score
+• stronger particle effect
+
+---
+
+❤️ LIVES SYSTEM (BASIC)
+
+• Player starts with 5 lives
+• Miss → lose 1 life
+• When lives reach 0 → show simple "Game Over"
+
+---
+
+🧾 UI
+
+Display:
+
+• Score
+• Combo
+• Lives
+• Height (progress upward)
+
+---
+
+📁 STRUCTURE
+
+Create clean structure:
+
+index.html
+style.css
+main.js
+scenes/GameScene.js
+
+---
+
+⚙️ REQUIREMENTS
+
+• Must run perfectly in Replit preview
+• Mobile touch support
+• Clean, modular code
+• Beginner-friendly comments
+
+---
+
+🎯 GOAL
+
+Build a fully playable core basketball game with:
+
+• swipe shooting
+• chain hoop progression
+• smooth camera
+• combo system (basic)
+• perfect shot
+• clean physics
+• satisfying feedback
+
+This is the foundation for a highly addictive hyper-casual game that will be expanded later.
