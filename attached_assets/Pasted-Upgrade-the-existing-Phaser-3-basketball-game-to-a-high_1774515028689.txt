@@ -1,0 +1,177 @@
+Upgrade the existing Phaser 3 basketball game to a high-end, ultra-smooth, addictive hyper-casual experience.
+
+Focus on:
+
+• improving core gameplay loop
+• fixing flow issues
+• making transitions seamless
+• upgrading visuals to near “AAA polish level” (for a 2D game)
+
+---
+
+🔥 CORE MECHANIC CHANGE (VERY IMPORTANT)
+
+Change how the ball behaves after scoring:
+
+Currently:
+Ball continues falling or resets → this breaks flow
+
+NEW SYSTEM:
+
+When the player scores:
+
+• The ball should snap or smoothly move to the hoop position
+• Treat the hoop as the new starting point
+• The next shot begins from that position
+
+This creates a chain flow system
+
+---
+
+🔗 CHAIN FLOW SYSTEM (CRITICAL)
+
+New loop:
+
+Shoot → Score → Ball stays at hoop → Next hoop appears above → Shoot again
+
+Requirements:
+
+• Ball must NOT fall away after scoring
+• Ball must feel “connected” to the next shot
+• Gameplay must feel continuous and rhythmic
+
+---
+
+🎯 HOOP TRANSITION SYSTEM
+
+After scoring:
+
+• Current hoop becomes inactive
+• Ball aligns to that hoop (center or slight offset)
+• New hoop spawns above
+
+Spacing must be:
+
+• consistent
+• reachable
+• rhythm-based
+
+---
+
+🎮 SHOOTING IMPROVEMENT
+
+Make shooting feel premium:
+
+• smoother swipe detection
+• better power curve
+• consistent launch
+
+Optional:
+
+• subtle trajectory preview line
+
+---
+
+🎥 CAMERA SYSTEM (AAA FEEL)
+
+• Smooth follow with easing
+• Slight cinematic delay
+• When scoring:
+
+- camera gently moves upward
+- no snapping
+
+Add:
+
+• subtle zoom in on combo
+• smooth vertical transitions
+
+---
+
+✨ AAA VISUAL POLISH (VERY IMPORTANT)
+
+Upgrade visuals significantly:
+
+Ball
+
+• Add glow effect
+• Add motion trail
+• Add fire effect at higher combo
+
+Hoop
+
+• Add neon glow rim
+• Subtle animation (pulse or light flicker)
+
+Background
+
+• Add gradient or parallax stars
+• Depth feeling
+
+Particles
+
+On score:
+• burst particles
+• small sparks
+
+On perfect shot:
+• stronger explosion
+• glow pulse
+
+---
+
+🔥 COMBO VISUAL EVOLUTION
+
+As combo increases:
+
+• Ball glow increases
+• Trail becomes brighter
+• Add color shift (orange → red → electric)
+
+---
+
+🎯 PERFECT SHOT UPGRADE
+
+If center hit:
+
+• slow motion (very short)
+• strong glow
+• bigger particle
+• satisfying feedback
+
+---
+
+🧠 GAME FEEL (CRITICAL)
+
+Everything must feel:
+
+• smooth
+• responsive
+• satisfying
+
+Avoid:
+
+• harsh jumps
+• random movement
+• messy visuals
+
+---
+
+⚙️ PERFORMANCE
+
+• Must run smoothly in Replit preview
+• Mobile optimized
+• Effects must not lag
+
+---
+
+🎯 FINAL GOAL
+
+Create a professional, addictive basketball game experience with:
+
+• chain-based shooting flow
+• seamless transitions
+• strong visual feedback
+• near AAA-level polish for a 2D hyper-casual game
+
+The game should feel like a premium mobile game, not a prototype.

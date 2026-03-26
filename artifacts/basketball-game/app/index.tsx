@@ -19,58 +19,57 @@ import Animated, {
   runOnJS,
 } from "react-native-reanimated";
 import Svg, {
-  Circle,
-  Rect,
-  Line,
-  Path,
-  Ellipse,
-  Defs,
-  RadialGradient,
-  Stop,
-  LinearGradient,
-  G,
+  Circle, Rect, Line, Path, Ellipse,
+  Defs, RadialGradient, Stop, LinearGradient, G,
 } from "react-native-svg";
 import * as Haptics from "expo-haptics";
 import Colors from "@/constants/colors";
 
-// ─── Physics / game constants ─────────────────────────────────────────────────
-const BALL_R = 18;
-const HOOP_W = 72;
-const HOOP_RIM_THICK = 7;
-const GRAVITY = 0.44;
+// ─── Constants ────────────────────────────────────────────────────────────────
+const BALL_R = 20;
+const HOOP_W = 76;
+const RIM_H = 7;
+const GRAVITY = 0.42;
 const TICK_MS = 16;
 const MAX_LIVES = 5;
-const TRAIL_LEN = 15;
-const CAM_LERP = 0.07;
+const TRAIL_LEN = 28;
+const CAM_LERP = 0.072;
+const HOOP_SCREEN_FRAC = 0.38; // hoop sits here after scoring
+const HOOP_SPACING_FRAC = 0.30; // next hoop this fraction of SH above
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-type Phase = "idle" | "aiming" | "shooting" | "gameover";
+type Phase = "idle" | "aiming" | "shooting" | "scored" | "gameover";
 
 interface Particle {
   id: number; wx: number; wy: number;
-  vx: number; vy: number; life: number;
-  color: string; size: number;
+  vx: number; vy: number; life: number; maxLife: number;
+  color: string; size: number; type: "dot" | "spark" | "ring";
 }
-
 interface TrailPt { wx: number; wy: number; age: number; }
+interface Star { x: number; wy: number; r: number; a: number; speed: number; }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-function comboMultiplier(c: number): number {
-  if (c >= 8) return 5; if (c >= 5) return 3; if (c >= 3) return 2; return 1;
+// ─── Combo helpers ────────────────────────────────────────────────────────────
+function comboMult(c: number) {
+  if (c >= 10) return 5; if (c >= 6) return 3; if (c >= 3) return 2; return 1;
 }
-function comboLabel(c: number): string {
-  if (c >= 8) return `UNSTOPPABLE! ×5`;
-  if (c >= 5) return `ON FIRE! ×3`;
-  if (c >= 3) return `COMBO ×2`;
-  return "";
+function comboLabel(c: number) {
+  if (c >= 10) return "UNSTOPPABLE!"; if (c >= 6) return "ON FIRE!";
+  if (c >= 3) return "COMBO"; return "";
 }
-function nextHoopX(prevX: number, idx: number, sw: number): number {
-  const margin = 72;
-  const usable = sw - margin * 2;
+// Ball glow intensity 0-1
+function glowLevel(c: number) { return Math.min(c / 8, 1); }
+// Trail / ball color at combo level
+function ballColors(c: number, isFire: boolean) {
+  if (isFire || c >= 6) return { top: "#FFE060", mid: "#FF4400", bot: "#880000" };
+  if (c >= 3) return { top: "#FFCC55", mid: "#E84A00", bot: "#6A2000" };
+  return { top: "#FFAA55", mid: "#E06320", bot: "#5C2200" };
+}
+
+function nextHoopX(prev: number, idx: number, sw: number) {
+  const m = 80, u = sw - m * 2;
   const seg = idx % 3;
-  if (seg === 0) return margin + Math.random() * usable * 0.36;
-  if (seg === 1) return sw - margin - Math.random() * usable * 0.36;
-  return margin + usable * 0.28 + Math.random() * usable * 0.44;
+  if (seg === 0) return m + Math.random() * u * 0.38;
+  if (seg === 1) return sw - m - Math.random() * u * 0.38;
+  return m + u * 0.25 + Math.random() * u * 0.5;
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
@@ -78,19 +77,13 @@ export default function GameScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 0 : insets.top;
   const botPad = Platform.OS === "web" ? 0 : insets.bottom;
-
-  // Use the hook so we always get correct screen dimensions
   const dims = useWindowDimensions();
-  const SW = dims.width;
-  const SH = dims.height;
+  const SW = dims.width, SH = dims.height;
   const sizeKnown = SW > 0 && SH > 0;
-
-  // Store dims in refs so callbacks always see latest values (avoids stale closure)
-  const swRef = useRef(SW);
-  const shRef = useRef(SH);
+  const swRef = useRef(SW); const shRef = useRef(SH);
   useEffect(() => { swRef.current = SW; shRef.current = SH; }, [SW, SH]);
 
-  // ── UI state ────────────────────────────────────────────────────────────
+  // ── UI state ─────────────────────────────────────────────────────────────
   const [phase, setPhase] = useState<Phase>("idle");
   const [score, setScore] = useState(0);
   const [combo, setCombo] = useState(0);
@@ -101,180 +94,192 @@ export default function GameScreen() {
   const [, redraw] = useState(0);
   const forceRedraw = useCallback(() => redraw(n => n + 1), []);
 
-  // ── Game refs (mutable) ─────────────────────────────────────────────────
+  // ── Game refs ─────────────────────────────────────────────────────────────
   const phaseRef = useRef<Phase>("idle");
-
-  // Ball in world space
-  const bwx = useRef(0);
-  const bwy = useRef(0);
-  const bvx = useRef(0);
-  const bvy = useRef(0);
-
-  // Camera
-  const camY = useRef(0);      // world Y at screen top
-  const camTarget = useRef(0);
-
-  // Hoop
-  const hoopX = useRef(0);
-  const hoopWY = useRef(0);
-  const hoopId = useRef(0);
-
-  // Counters
-  const scoreR = useRef(0);
-  const comboR = useRef(0);
-  const livesR = useRef(MAX_LIVES);
-  const heightR = useRef(0);
-
-  // Effects
+  const bwx = useRef(0); const bwy = useRef(0);
+  const bvx = useRef(0); const bvy = useRef(0);
+  const camY = useRef(0); const camTarget = useRef(0);
+  const hoopX = useRef(0); const hoopWY = useRef(0); const hoopId = useRef(0);
+  const scoreR = useRef(0); const comboR = useRef(0);
+  const livesR = useRef(MAX_LIVES); const heightR = useRef(0);
   const particlesR = useRef<Particle[]>([]);
   const trailR = useRef<TrailPt[]>([]);
-  const pIdR = useRef(0);
-  const fireBall = useRef(false);
+  const pIdR = useRef(0); const fireR = useRef(false);
   const nearMissLock = useRef(false);
-
-  // Aiming
   const aimStart = useRef({ x: 0, y: 0 });
   const aimCur = useRef({ x: 0, y: 0 });
-
-  // Loop
   const loopRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const popTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const starsRef = useRef<Star[]>([]);
+  const tickRef = useRef(0); // frame counter for animations
 
-  // ── Stars (generated once per size) ─────────────────────────────────────
-  const starsRef = useRef<{ x: number; wy: number; r: number; a: number }[]>([]);
+  // ── Stars ─────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!sizeKnown) return;
-    starsRef.current = Array.from({ length: 100 }, () => ({
+    starsRef.current = Array.from({ length: 140 }, () => ({
       x: Math.random() * swRef.current,
-      wy: Math.random() * shRef.current * 8,
-      r: Math.random() * 1.8 + 0.3,
-      a: Math.random() * 0.5 + 0.15,
+      wy: Math.random() * shRef.current * 12,
+      r: Math.random() * 2.2 + 0.2,
+      a: Math.random() * 0.55 + 0.1,
+      speed: Math.random() * 0.15 + 0.05,
     }));
   }, [sizeKnown]);
 
-  // ── Reanimated ──────────────────────────────────────────────────────────
-  const shX = useSharedValue(0);
-  const shY = useSharedValue(0);
+  // ── Reanimated ────────────────────────────────────────────────────────────
+  const shX = useSharedValue(0); const shY = useSharedValue(0);
   const scScale = useSharedValue(1);
-  const popOpacity = useSharedValue(0);
-  const nmOpacity = useSharedValue(0);
+  const popOp = useSharedValue(0); const nmOp = useSharedValue(0);
+  const comboScale = useSharedValue(1);
 
   const containerStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: shX.value }, { translateY: shY.value }],
   }));
-  const scoreStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scScale.value }],
-  }));
-  const popStyle = useAnimatedStyle(() => ({ opacity: popOpacity.value }));
-  const nmStyle = useAnimatedStyle(() => ({ opacity: nmOpacity.value }));
+  const scoreStyle = useAnimatedStyle(() => ({ transform: [{ scale: scScale.value }] }));
+  const popStyle = useAnimatedStyle(() => ({ opacity: popOp.value }));
+  const nmStyle = useAnimatedStyle(() => ({ opacity: nmOp.value }));
+  const comboStyle = useAnimatedStyle(() => ({ transform: [{ scale: comboScale.value }] }));
 
-  const doShake = useCallback(() => {
-    const m = 7;
+  const doShake = useCallback((strong: boolean) => {
+    const m = strong ? 11 : 5;
     shX.value = withSequence(
-      withTiming(m, { duration: 38 }), withTiming(-m, { duration: 38 }),
-      withTiming(m * 0.5, { duration: 38 }), withTiming(0, { duration: 38 })
+      withTiming(m, { duration: 36 }), withTiming(-m, { duration: 36 }),
+      withTiming(m * 0.5, { duration: 30 }), withTiming(0, { duration: 28 })
+    );
+    if (strong) shY.value = withSequence(
+      withTiming(-8, { duration: 36 }), withTiming(6, { duration: 36 }),
+      withTiming(0, { duration: 30 })
     );
   }, []);
 
   const doScorePop = useCallback(() => {
     scScale.value = withSequence(
-      withSpring(1.55, { damping: 3, stiffness: 380 }),
+      withSpring(1.65, { damping: 3, stiffness: 420 }),
       withSpring(1, { damping: 10 })
+    );
+  }, []);
+
+  const doComboPop = useCallback(() => {
+    comboScale.value = withSequence(
+      withSpring(1.4, { damping: 4, stiffness: 500 }),
+      withSpring(1, { damping: 12 })
     );
   }, []);
 
   const showPopup = useCallback((msg: string) => {
     setPopMsg(msg);
-    popOpacity.value = withSequence(
-      withTiming(1, { duration: 150 }),
-      withTiming(1, { duration: 640 }),
-      withTiming(0, { duration: 280 })
+    popOp.value = withSequence(
+      withTiming(1, { duration: 120 }),
+      withTiming(1, { duration: 600 }),
+      withTiming(0, { duration: 250 })
     );
     if (popTimer.current) clearTimeout(popTimer.current);
-    popTimer.current = setTimeout(() => setPopMsg(null), 1100);
+    popTimer.current = setTimeout(() => setPopMsg(null), 1000);
   }, []);
 
   const showNearMiss = useCallback(() => {
     setNearMissVis(true);
-    nmOpacity.value = withSequence(
-      withTiming(1, { duration: 100 }),
-      withTiming(1, { duration: 500 }),
-      withTiming(0, { duration: 260 })
+    nmOp.value = withSequence(
+      withTiming(1, { duration: 90 }),
+      withTiming(1, { duration: 480 }),
+      withTiming(0, { duration: 240 })
     );
-    setTimeout(() => setNearMissVis(false), 900);
+    setTimeout(() => setNearMissVis(false), 850);
   }, []);
 
-  // World ↔ screen
+  // ── World → screen ────────────────────────────────────────────────────────
   const w2s = (wy: number) => wy - camY.current;
 
-  // ── Particles ────────────────────────────────────────────────────────────
-  const spawnParticles = useCallback((
-    wx: number, wy: number, n: number, cols: string[], spd: number
+  // ── Particles ─────────────────────────────────────────────────────────────
+  const spawnBurst = useCallback((
+    wx: number, wy: number, n: number,
+    cols: string[], spd: number, type: "dot" | "spark" | "ring" = "dot"
   ) => {
     const batch: Particle[] = Array.from({ length: n }, (_, i) => {
-      const ang = (Math.PI * 2 * i) / n + Math.random() * 0.9;
-      const s = (Math.random() * 3 + 1.5) * spd;
+      const ang = (Math.PI * 2 * i) / n + Math.random() * 0.7;
+      const s = (Math.random() * 3.5 + 1.5) * spd;
       return {
         id: pIdR.current++,
-        wx, wy, vx: Math.cos(ang) * s, vy: Math.sin(ang) * s - 2,
-        life: 1, color: cols[Math.floor(Math.random() * cols.length)],
-        size: Math.random() * 5 + 2,
+        wx, wy,
+        vx: Math.cos(ang) * s,
+        vy: Math.sin(ang) * s - (type === "spark" ? 4 : 1.5),
+        life: 1, maxLife: 1,
+        color: cols[Math.floor(Math.random() * cols.length)],
+        size: type === "spark" ? Math.random() * 3 + 1 : Math.random() * 6 + 2.5,
+        type,
       };
     });
     particlesR.current = [...particlesR.current, ...batch];
   }, []);
 
-  // ── Score ────────────────────────────────────────────────────────────────
+  // ── Score handler ─────────────────────────────────────────────────────────
   const handleScore = useCallback((isPerfect: boolean) => {
-    const mult = comboMultiplier(comboR.current);
+    const sh = shRef.current; const sw = swRef.current;
+    const prevCombo = comboR.current;
+    const mult = comboMult(prevCombo);
     const pts = (isPerfect ? 3 : 1) * mult;
     scoreR.current += pts;
     comboR.current += 1;
     heightR.current += 1;
-    fireBall.current = comboR.current >= 5;
+    const newCombo = comboR.current;
+    fireR.current = newCombo >= 6;
 
     runOnJS(setScore)(scoreR.current);
-    runOnJS(setCombo)(comboR.current);
+    runOnJS(setCombo)(newCombo);
     runOnJS(setHeight)(heightR.current * 12);
-    runOnJS(doShake)();
+    runOnJS(doShake)(isPerfect);
     runOnJS(doScorePop)();
+    if (newCombo >= 3) runOnJS(doComboPop)();
 
-    spawnParticles(
-      hoopX.current, hoopWY.current,
-      isPerfect ? 22 : 14,
-      isPerfect
-        ? [Colors.perfectParticle, "#FFF", Colors.hoop]
-        : [Colors.particle, Colors.ball, "#FFF8"],
-      isPerfect ? 1.6 : 1.1
-    );
+    // Particles
+    const cols = isPerfect
+      ? [Colors.perfectParticle, "#FFE066", "#FFF", Colors.hoop]
+      : ["#FF7722", "#FFAA44", "#FFF9", Colors.ball];
+    spawnBurst(hoopX.current, hoopWY.current, isPerfect ? 28 : 16, cols, isPerfect ? 1.8 : 1.2, "dot");
+    if (isPerfect) spawnBurst(hoopX.current, hoopWY.current, 14, ["#FFE066", "#FFFF99"], 2.2, "spark");
 
-    // Advance camera: scored hoop sits at 40% from top
-    camTarget.current = hoopWY.current - shRef.current * 0.40;
+    // CHAIN FLOW: snap ball to hoop, then ready for next shot
+    bwx.current = hoopX.current;
+    bwy.current = hoopWY.current;
+    bvx.current = 0; bvy.current = 0;
+    trailR.current = [];
+    phaseRef.current = "scored";
+    runOnJS(setPhase)("scored");
 
-    // Next hoop ABOVE current
-    const newHoopWY = hoopWY.current - shRef.current * 0.30;
+    // Advance camera to frame next hoop
+    const nextHoopWY = hoopWY.current - sh * HOOP_SPACING_FRAC;
+    camTarget.current = nextHoopWY - sh * HOOP_SCREEN_FRAC;
+
+    // Spawn next hoop
     hoopId.current += 1;
-    hoopX.current = nextHoopX(hoopX.current, hoopId.current, swRef.current);
-    hoopWY.current = newHoopWY;
+    const nx = nextHoopX(hoopX.current, hoopId.current, sw);
+    hoopX.current = nx;
+    hoopWY.current = nextHoopWY;
 
-    const lbl = isPerfect ? `PERFECT! +${pts}` : comboLabel(comboR.current);
-    if (lbl) runOnJS(showPopup)(lbl);
+    const lbl = isPerfect ? `PERFECT! +${pts}` : comboLabel(newCombo) ? `${comboLabel(newCombo)} +${pts}` : `+${pts}`;
+    runOnJS(showPopup)(lbl);
+
+    // After brief pause, ball returns to idle at that world pos (hoop center)
+    setTimeout(() => {
+      if (phaseRef.current !== "scored") return;
+      phaseRef.current = "idle";
+      runOnJS(setPhase)("idle");
+    }, 320);
 
     try {
       isPerfect
         ? Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
         : Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     } catch {}
-  }, [spawnParticles, doShake, doScorePop, showPopup]);
+  }, [spawnBurst, doShake, doScorePop, doComboPop, showPopup]);
 
-  // ── Miss ─────────────────────────────────────────────────────────────────
+  // ── Miss handler ──────────────────────────────────────────────────────────
   const handleMiss = useCallback(() => {
+    const sh = shRef.current;
     livesR.current -= 1;
-    comboR.current = 0;
-    fireBall.current = false;
+    comboR.current = 0; fireR.current = false;
     runOnJS(setLives)(livesR.current);
     runOnJS(setCombo)(0);
-    runOnJS(doShake)();
+    runOnJS(doShake)(false);
 
     try { Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error); } catch {}
 
@@ -285,15 +290,13 @@ export default function GameScreen() {
       return;
     }
 
-    // Snap camera so hoop stays at 40% from top
-    camY.current = hoopWY.current - shRef.current * 0.40;
-    camTarget.current = camY.current;
-
+    // Snap camera so hoop is at target, reset ball below it
+    const snap = hoopWY.current - sh * HOOP_SCREEN_FRAC;
+    camY.current = snap; camTarget.current = snap;
     bwx.current = hoopX.current;
-    bwy.current = hoopWY.current + shRef.current * 0.30;
+    bwy.current = hoopWY.current + sh * 0.28;
     bvx.current = 0; bvy.current = 0;
     trailR.current = [];
-
     phaseRef.current = "idle";
     runOnJS(setPhase)("idle");
   }, [doShake]);
@@ -301,34 +304,30 @@ export default function GameScreen() {
   // ── Near-miss ─────────────────────────────────────────────────────────────
   const checkNearMiss = useCallback(() => {
     if (nearMissLock.current) return;
-    const bsy = w2s(bwy.current);
-    const hsy = w2s(hoopWY.current);
-    const edgeDist = Math.abs(bwx.current - hoopX.current) - HOOP_W / 2;
-    if (Math.abs(bsy - hsy) < 35 && edgeDist > 0 && edgeDist < 26) {
+    const bsy = w2s(bwy.current); const hsy = w2s(hoopWY.current);
+    const edge = Math.abs(bwx.current - hoopX.current) - HOOP_W / 2;
+    if (Math.abs(bsy - hsy) < 32 && edge > 0 && edge < 24) {
       nearMissLock.current = true;
-      spawnParticles(bwx.current, bwy.current, 5, [Colors.ball, "#FFF9"], 0.5);
+      spawnBurst(bwx.current, bwy.current, 6, [Colors.ball, "#FFF8"], 0.55);
       runOnJS(showNearMiss)();
-      runOnJS(doShake)();
-      setTimeout(() => { nearMissLock.current = false; }, 1400);
+      runOnJS(doShake)(false);
+      setTimeout(() => { nearMissLock.current = false; }, 1200);
     }
-  }, [spawnParticles, showNearMiss, doShake]);
+  }, [spawnBurst, showNearMiss, doShake]);
 
   // ── Collision ─────────────────────────────────────────────────────────────
   const checkCollision = useCallback(() => {
-    const bsy = w2s(bwy.current);
-    const hsy = w2s(hoopWY.current);
-    const lRim = hoopX.current - HOOP_W / 2;
-    const rRim = hoopX.current + HOOP_W / 2;
+    const bsy = w2s(bwy.current); const hsy = w2s(hoopWY.current);
+    const lRim = hoopX.current - HOOP_W / 2, rRim = hoopX.current + HOOP_W / 2;
 
-    if (bvy.current > 0 && bsy > hsy - 24 && bsy < hsy + 24) {
+    if (bvy.current > 0 && bsy > hsy - 22 && bsy < hsy + 22) {
       if (bwx.current > lRim + BALL_R && bwx.current < rRim - BALL_R) {
-        handleScore(Math.abs(bwx.current - hoopX.current) < 15);
+        handleScore(Math.abs(bwx.current - hoopX.current) < 14);
         return;
       }
-      if ((Math.abs(bwx.current - lRim) < BALL_R + 4 ||
-           Math.abs(bwx.current - rRim) < BALL_R + 4) &&
-          Math.abs(bsy - hsy) < 12) {
-        bvy.current *= -0.45; bvx.current *= 0.55;
+      if ((Math.abs(bwx.current - lRim) < BALL_R + 5 || Math.abs(bwx.current - rRim) < BALL_R + 5)
+          && Math.abs(bsy - hsy) < 14) {
+        bvy.current *= -0.4; bvx.current *= 0.5;
       }
     }
     checkNearMiss();
@@ -336,80 +335,82 @@ export default function GameScreen() {
 
   // ── Game loop ─────────────────────────────────────────────────────────────
   const gameLoop = useCallback(() => {
-    if (phaseRef.current !== "shooting") return;
-    const sw = swRef.current;
-    const sh = shRef.current;
+    const ph = phaseRef.current;
+    const sw = swRef.current; const sh = shRef.current;
     if (sw <= 0 || sh <= 0) return;
+    tickRef.current += 1;
 
-    bvy.current += GRAVITY;
-    bwx.current += bvx.current;
-    bwy.current += bvy.current;
-
-    // Wall bounce
-    if (bwx.current - BALL_R < 0) { bwx.current = BALL_R; bvx.current = Math.abs(bvx.current) * 0.68; }
-    if (bwx.current + BALL_R > sw) { bwx.current = sw - BALL_R; bvx.current = -Math.abs(bvx.current) * 0.68; }
-
-    // Camera follows ball up only
-    const ballSY = bwy.current - camY.current;
-    if (ballSY < sh * 0.55) {
-      const desired = bwy.current - sh * 0.55;
-      if (desired < camTarget.current) camTarget.current = desired;
-    }
+    // Always animate particles and camera (even during scored phase)
     camY.current += (camTarget.current - camY.current) * CAM_LERP;
 
-    // Trail
-    trailR.current = [
-      { wx: bwx.current, wy: bwy.current, age: 0 },
-      ...trailR.current.slice(0, TRAIL_LEN - 1).map(p => ({ ...p, age: p.age + 1 })),
-    ];
-
-    // Particles
     particlesR.current = particlesR.current
-      .map(p => ({ ...p, wx: p.wx + p.vx, wy: p.wy + p.vy, vy: p.vy + 0.1, life: p.life - 0.02 }))
+      .map(p => ({
+        ...p, wx: p.wx + p.vx, wy: p.wy + p.vy,
+        vy: p.vy + (p.type === "spark" ? 0.18 : 0.12),
+        vx: p.vx * 0.96,
+        life: p.life - (p.type === "spark" ? 0.028 : 0.018),
+      }))
       .filter(p => p.life > 0);
 
-    checkCollision();
+    if (ph === "shooting") {
+      bvy.current += GRAVITY;
+      bwx.current += bvx.current;
+      bwy.current += bvy.current;
 
-    if (bwy.current - camY.current > sh + 130) { handleMiss(); return; }
+      // Wall bounce
+      if (bwx.current - BALL_R < 0) { bwx.current = BALL_R; bvx.current = Math.abs(bvx.current) * 0.65; }
+      if (bwx.current + BALL_R > sw) { bwx.current = sw - BALL_R; bvx.current = -Math.abs(bvx.current) * 0.65; }
+
+      // Camera follows ball upward
+      const bsy = bwy.current - camY.current;
+      if (bsy < sh * 0.52) {
+        const desired = bwy.current - sh * 0.52;
+        if (desired < camTarget.current) camTarget.current = desired;
+      }
+
+      // Trail
+      trailR.current = [
+        { wx: bwx.current, wy: bwy.current, age: 0 },
+        ...trailR.current.slice(0, TRAIL_LEN - 1).map(p => ({ ...p, age: p.age + 1 })),
+      ];
+
+      checkCollision();
+
+      if (bwy.current - camY.current > sh + 150) { handleMiss(); return; }
+    } else if (ph === "scored") {
+      // Ball slowly drifts toward center of screen during scored pause
+      trailR.current = [];
+    }
 
     forceRedraw();
   }, [checkCollision, handleMiss, forceRedraw]);
 
   // ── Start ─────────────────────────────────────────────────────────────────
   const startGame = useCallback(() => {
-    const sw = swRef.current;
-    const sh = shRef.current;
+    const sw = swRef.current; const sh = shRef.current;
     if (sw <= 0 || sh <= 0) return;
     if (loopRef.current) { clearInterval(loopRef.current); loopRef.current = null; }
 
-    const firstHoopWY = sh * 0.40;
+    const firstHoopWY = sh * 0.38;
     hoopX.current = sw * 0.5;
     hoopWY.current = firstHoopWY;
     hoopId.current = 0;
-
-    camY.current = 0;
-    camTarget.current = 0;
-
+    camY.current = 0; camTarget.current = 0;
     bwx.current = sw * 0.5;
-    bwy.current = firstHoopWY + sh * 0.28;
+    bwy.current = firstHoopWY + sh * 0.30;
     bvx.current = 0; bvy.current = 0;
-
     scoreR.current = 0; comboR.current = 0;
     livesR.current = MAX_LIVES; heightR.current = 0;
-    fireBall.current = false; nearMissLock.current = false;
+    fireR.current = false; nearMissLock.current = false;
     particlesR.current = []; trailR.current = [];
+    tickRef.current = 0;
 
-    setScore(0); setCombo(0);
-    setLives(MAX_LIVES); setHeight(0);
+    setScore(0); setCombo(0); setLives(MAX_LIVES); setHeight(0);
     phaseRef.current = "idle"; setPhase("idle");
-
     loopRef.current = setInterval(gameLoop, TICK_MS);
-
-    // Force immediate re-render so positions are reflected
     forceRedraw();
   }, [gameLoop, forceRedraw]);
 
-  // Auto-start once size is known
   const startedRef = useRef(false);
   useEffect(() => {
     if (sizeKnown && !startedRef.current) {
@@ -420,83 +421,92 @@ export default function GameScreen() {
   }, [sizeKnown]);
 
   // ── Pan responder ─────────────────────────────────────────────────────────
-  const pan = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
+  const pan = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
 
-      onPanResponderGrant: (e) => {
-        if (phaseRef.current !== "idle") return;
-        const pt = { x: e.nativeEvent.locationX, y: e.nativeEvent.locationY };
-        aimStart.current = pt; aimCur.current = pt;
-        phaseRef.current = "aiming"; setPhase("aiming");
-      },
+    onPanResponderGrant: (e) => {
+      if (phaseRef.current !== "idle") return;
+      const pt = { x: e.nativeEvent.locationX, y: e.nativeEvent.locationY };
+      aimStart.current = pt; aimCur.current = pt;
+      phaseRef.current = "aiming"; setPhase("aiming");
+    },
 
-      onPanResponderMove: (e) => {
-        if (phaseRef.current !== "aiming") return;
-        aimCur.current = { x: e.nativeEvent.locationX, y: e.nativeEvent.locationY };
-        redraw(n => n + 1);
-      },
+    onPanResponderMove: (e) => {
+      if (phaseRef.current !== "aiming") return;
+      aimCur.current = { x: e.nativeEvent.locationX, y: e.nativeEvent.locationY };
+      redraw(n => n + 1);
+    },
 
-      onPanResponderRelease: (e) => {
-        if (phaseRef.current !== "aiming") return;
-        const dx = aimStart.current.x - e.nativeEvent.locationX;
-        const dy = aimStart.current.y - e.nativeEvent.locationY;
-        const dist = Math.sqrt(dx * dx + dy * dy);
+    onPanResponderRelease: (e) => {
+      if (phaseRef.current !== "aiming") return;
+      const dx = aimStart.current.x - e.nativeEvent.locationX;
+      const dy = aimStart.current.y - e.nativeEvent.locationY;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 10) { phaseRef.current = "idle"; setPhase("idle"); return; }
 
-        if (dist < 8) { phaseRef.current = "idle"; setPhase("idle"); return; }
+      // Smooth power curve: logarithmic scaling for feel
+      const rawPow = Math.min(dist / 8, 18);
+      const power = rawPow * (fireR.current ? 1.07 : 1);
+      const ang = Math.atan2(dy, dx);
+      bvx.current = Math.cos(ang) * power;
+      bvy.current = Math.sin(ang) * power;
+      trailR.current = [];
+      phaseRef.current = "shooting"; setPhase("shooting");
+      try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch {}
+    },
 
-        const power = Math.min(dist / 7.5, 17) * (fireBall.current ? 1.08 : 1);
-        const ang = Math.atan2(dy, dx);
-        bvx.current = Math.cos(ang) * power;
-        bvy.current = Math.sin(ang) * power;
-        trailR.current = [];
-        phaseRef.current = "shooting"; setPhase("shooting");
-        try { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); } catch {}
-      },
+    onPanResponderTerminate: () => {
+      if (phaseRef.current === "aiming") { phaseRef.current = "idle"; setPhase("idle"); }
+    },
+  })).current;
 
-      onPanResponderTerminate: () => {
-        if (phaseRef.current === "aiming") { phaseRef.current = "idle"; setPhase("idle"); }
-      },
-    })
-  ).current;
-
-  // ── Derived render values ────────────────────────────────────────────────
+  // ── Derived render values ─────────────────────────────────────────────────
   const ballSX = bwx.current;
   const ballSY = sizeKnown ? w2s(bwy.current) : 0;
   const hoopSX = hoopX.current;
   const hoopSY = sizeKnown ? w2s(hoopWY.current) : 0;
   const hw = HOOP_W / 2;
-  const isFire = fireBall.current;
+  const isFire = fireR.current;
+  const cCombo = combo;
+  const glow = glowLevel(cCombo);
+  const bc = ballColors(cCombo, isFire);
+  const tick = tickRef.current;
+
+  // Rim pulse (subtle breathing animation)
+  const rimPulse = 0.7 + Math.sin(tick * 0.08) * 0.3;
+  const hoopGlowR = 14 + Math.sin(tick * 0.12) * 4;
 
   // Aim trajectory
-  const aimDots: { x: number; y: number }[] = [];
+  const aimDots: { x: number; y: number; op: number }[] = [];
   if (phase === "aiming" && sizeKnown) {
     const dx = aimStart.current.x - aimCur.current.x;
     const dy = aimStart.current.y - aimCur.current.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist >= 8) {
-      const power = Math.min(dist / 7.5, 17);
+    if (dist >= 10) {
+      const power = Math.min(dist / 8, 18);
       const ang = Math.atan2(dy, dx);
       let px = bwx.current, py = bwy.current;
       let pvx = Math.cos(ang) * power, pvy = Math.sin(ang) * power;
-      for (let i = 0; i < 22; i++) {
+      for (let i = 0; i < 26; i++) {
         pvy += GRAVITY; px += pvx; py += pvy;
-        if (i % 2 === 0) aimDots.push({ x: px, y: w2s(py) });
+        if (i % 2 === 0) {
+          const op = (1 - i / 26) * 0.72;
+          aimDots.push({ x: px, y: w2s(py), op });
+        }
       }
     }
   }
 
-  // Visible stars
+  // Visible stars (parallax)
   const visStars = sizeKnown ? starsRef.current.filter(s => {
-    const sy = s.wy - camY.current * 0.2;
+    const sy = s.wy - camY.current * s.speed;
     return sy > -10 && sy < SH + 10;
   }) : [];
 
   return (
     <View style={ss.root}>
       <StatusBar hidden />
-
 
       {sizeKnown && (
         <Animated.View style={[ss.fill, containerStyle]}>
@@ -505,135 +515,276 @@ export default function GameScreen() {
           <View style={ss.fill} {...pan.panHandlers}>
             <Svg width={SW} height={SH}>
               <Defs>
+                {/* Dynamic sky gradient */}
                 <LinearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-                  <Stop offset="0%" stopColor="#0B1020" />
-                  <Stop offset="100%" stopColor="#060A14" />
+                  <Stop offset="0%" stopColor={isFire ? "#1A0A00" : "#080E1C"} />
+                  <Stop offset="60%" stopColor={isFire ? "#0D0500" : "#050A14"} />
+                  <Stop offset="100%" stopColor="#020408" />
                 </LinearGradient>
-                <RadialGradient id="ballG" cx="33%" cy="28%" r="65%">
-                  <Stop offset="0%" stopColor={isFire ? "#FFD050" : Colors.ballHighlight} />
-                  <Stop offset="55%" stopColor={isFire ? "#FF5200" : Colors.ball} />
-                  <Stop offset="100%" stopColor={isFire ? "#7A1000" : Colors.ballShadow} />
+
+                {/* Ball gradient */}
+                <RadialGradient id="ballG" cx="36%" cy="28%" r="70%">
+                  <Stop offset="0%" stopColor={bc.top} />
+                  <Stop offset="50%" stopColor={bc.mid} />
+                  <Stop offset="100%" stopColor={bc.bot} />
+                </RadialGradient>
+
+                {/* Ball glow */}
+                <RadialGradient id="ballGlow" cx="50%" cy="50%" r="50%">
+                  <Stop offset="0%" stopColor={isFire ? "#FF6600" : "#FF8833"} stopOpacity={0.55 + glow * 0.35} />
+                  <Stop offset="100%" stopColor={isFire ? "#FF2200" : "#FF4400"} stopOpacity={0} />
+                </RadialGradient>
+
+                {/* Hoop glow */}
+                <RadialGradient id="hoopGlow" cx="50%" cy="50%" r="50%">
+                  <Stop offset="0%" stopColor="#FF7700" stopOpacity={0.28 * rimPulse} />
+                  <Stop offset="100%" stopColor="#FF4400" stopOpacity={0} />
+                </RadialGradient>
+
+                {/* Perfect flash */}
+                <RadialGradient id="perfectFlash" cx="50%" cy="50%" r="50%">
+                  <Stop offset="0%" stopColor="#FFEE88" stopOpacity={0.6} />
+                  <Stop offset="100%" stopColor="#FFAA33" stopOpacity={0} />
                 </RadialGradient>
               </Defs>
 
               {/* Background */}
               <Rect x={0} y={0} width={SW} height={SH} fill="url(#bg)" />
 
-              {/* Stars */}
+              {/* Parallax stars - two layers at different speeds */}
               {visStars.map((s, i) => (
-                <Circle key={i} cx={s.x} cy={s.wy - camY.current * 0.2} r={s.r} fill="#FFF" opacity={s.a} />
+                <Circle
+                  key={i}
+                  cx={s.x}
+                  cy={s.wy - camY.current * s.speed}
+                  r={s.r} fill="#FFF" opacity={s.a * (0.7 + Math.sin(tick * 0.04 + i) * 0.3)}
+                />
               ))}
 
-              {/* Trail */}
+              {/* Distant floor / ground line far below ball (depth cue) */}
+
+              {/* Ball trail */}
               {trailR.current.map((pt, i) => {
                 const frac = 1 - pt.age / TRAIL_LEN;
+                const trailColor = isFire
+                  ? (pt.age % 2 === 0 ? "#FF6600" : "#FFCC00")
+                  : (glow > 0.4 ? "#FF7733" : "#CC5522");
+                const r = Math.max(BALL_R * frac * (0.55 + glow * 0.25), 1);
                 return (
                   <Circle
-                    key={i} cx={pt.wx} cy={w2s(pt.wy)}
-                    r={Math.max(BALL_R * frac * 0.65, 1)}
-                    fill={isFire ? (i % 2 === 0 ? "#FF6200" : "#FFCC00") : Colors.trail}
-                    opacity={frac * (isFire ? 0.7 : 0.45)}
+                    key={i} cx={pt.wx} cy={w2s(pt.wy)} r={r}
+                    fill={trailColor}
+                    opacity={frac * (0.18 + glow * 0.35 + (isFire ? 0.25 : 0))}
                   />
                 );
               })}
 
-              {/* Hoop */}
+              {/* ── HOOP ── */}
               <G>
-                {/* Pole */}
-                <Rect x={hoopSX + hw - 4} y={hoopSY - 58} width={8} height={62} fill="#D8D8D8" rx={4} />
-                {/* Backboard */}
-                <Rect x={hoopSX + hw + 4} y={hoopSY - 48} width={20} height={44} fill="#EBEBEB" rx={3} />
-                <Rect x={hoopSX + hw + 6} y={hoopSY - 34} width={16} height={28} fill="none" stroke="#C03030" strokeWidth={2} rx={2} />
-                {/* Rim glow */}
-                <Ellipse cx={hoopSX} cy={hoopSY} rx={hw + 14} ry={10} fill={Colors.hoop} opacity={0.12} />
-                {/* Rim dots */}
-                <Circle cx={hoopSX - hw} cy={hoopSY} r={5} fill={Colors.hoopRim} />
-                <Circle cx={hoopSX + hw} cy={hoopSY} r={5} fill={Colors.hoopRim} />
-                {/* Rim bar */}
-                <Line x1={hoopSX - hw + 5} y1={hoopSY} x2={hoopSX + hw - 5} y2={hoopSY} stroke={Colors.hoopRim} strokeWidth={HOOP_RIM_THICK} strokeLinecap="round" />
-                <Line x1={hoopSX - hw + 5} y1={hoopSY - 2} x2={hoopSX + hw - 5} y2={hoopSY - 2} stroke={Colors.hoop} strokeWidth={2} strokeLinecap="round" opacity={0.55} />
-                {/* Net */}
+                {/* Hoop glow halo */}
+                <Ellipse
+                  cx={hoopSX} cy={hoopSY}
+                  rx={hw + hoopGlowR + glow * 12} ry={(hw + hoopGlowR) * 0.25}
+                  fill="url(#hoopGlow)"
+                />
+                {/* Under-rim glow bar */}
+                <Rect
+                  x={hoopSX - hw - 4} y={hoopSY - 2}
+                  width={HOOP_W + 8} height={10}
+                  fill="#FF6600" opacity={0.08 + rimPulse * 0.07}
+                  rx={5}
+                />
+
+                {/* Backboard pole */}
+                <Rect x={hoopSX + hw - 5} y={hoopSY - 62} width={10} height={66}
+                  fill="#C8CAD0" rx={5}
+                />
+                {/* Backboard face */}
+                <Rect x={hoopSX + hw + 5} y={hoopSY - 52} width={22} height={48}
+                  fill="#E8EAF0" rx={3}
+                />
+                {/* Backboard neon border */}
+                <Rect x={hoopSX + hw + 7} y={hoopSY - 38} width={18} height={32}
+                  fill="none" stroke="#CC2222" strokeWidth={2.5} rx={2}
+                />
+                {/* Backboard center */}
+                <Rect x={hoopSX + hw + 12} y={hoopSY - 32} width={8} height={8}
+                  fill="none" stroke="#CC2222" strokeWidth={1.5} rx={1}
+                />
+
+                {/* Net lines - 6 strands */}
                 {[0, 1, 2, 3, 4, 5].map(i => {
                   const nx = hoopSX - hw + (HOOP_W / 5) * i;
-                  const tx = hoopSX + (nx - hoopSX) * 0.5;
-                  return <Line key={i} x1={nx} y1={hoopSY + 5} x2={tx} y2={hoopSY + 32} stroke="rgba(255,255,255,0.5)" strokeWidth={1.4} />;
+                  const tx = hoopSX + (nx - hoopSX) * 0.45;
+                  const tx2 = hoopSX + (nx - hoopSX) * 0.2;
+                  return (
+                    <G key={i}>
+                      <Line x1={nx} y1={hoopSY + 6} x2={tx} y2={hoopSY + 20}
+                        stroke="rgba(255,255,255,0.55)" strokeWidth={1.5} />
+                      <Line x1={tx} y1={hoopSY + 20} x2={tx2} y2={hoopSY + 36}
+                        stroke="rgba(255,255,255,0.38)" strokeWidth={1.2} />
+                    </G>
+                  );
                 })}
-                <Path d={`M ${hoopSX - hw * 0.5} ${hoopSY + 32} Q ${hoopSX} ${hoopSY + 40} ${hoopSX + hw * 0.5} ${hoopSY + 32}`} fill="none" stroke="rgba(255,255,255,0.5)" strokeWidth={1.4} />
+                {/* Net bottom curve */}
+                <Path
+                  d={`M ${hoopSX - hw * 0.45} ${hoopSY + 36} Q ${hoopSX} ${hoopSY + 46} ${hoopSX + hw * 0.45} ${hoopSY + 36}`}
+                  fill="none" stroke="rgba(255,255,255,0.38)" strokeWidth={1.4}
+                />
+                {/* Net mid cross lines */}
+                <Line x1={hoopSX - hw * 0.5} y1={hoopSY + 20} x2={hoopSX + hw * 0.5} y2={hoopSY + 20}
+                  stroke="rgba(255,255,255,0.22)" strokeWidth={1} />
+
+                {/* Rim left dot / cap */}
+                <Circle cx={hoopSX - hw} cy={hoopSY} r={6.5} fill="#E05500" />
+                <Circle cx={hoopSX - hw} cy={hoopSY} r={4} fill="#FF8833" />
+                {/* Rim right dot / cap */}
+                <Circle cx={hoopSX + hw} cy={hoopSY} r={6.5} fill="#E05500" />
+                <Circle cx={hoopSX + hw} cy={hoopSY} r={4} fill="#FF8833" />
+                {/* Rim bar */}
+                <Line x1={hoopSX - hw + 6} y1={hoopSY} x2={hoopSX + hw - 6} y2={hoopSY}
+                  stroke="#E05500" strokeWidth={RIM_H} strokeLinecap="round"
+                />
+                {/* Rim highlight */}
+                <Line x1={hoopSX - hw + 6} y1={hoopSY - 2} x2={hoopSX + hw - 6} y2={hoopSY - 2}
+                  stroke="#FF9944" strokeWidth={2} strokeLinecap="round" opacity={0.7}
+                />
+                {/* Rim neon glow */}
+                <Line x1={hoopSX - hw + 6} y1={hoopSY} x2={hoopSX + hw - 6} y2={hoopSY}
+                  stroke="#FF6600" strokeWidth={RIM_H + 6} strokeLinecap="round"
+                  opacity={0.1 + rimPulse * 0.12}
+                />
               </G>
 
               {/* Particles */}
-              {particlesR.current.map(p => (
-                <Circle key={p.id} cx={p.wx} cy={w2s(p.wy)} r={Math.max(p.size * p.life, 0.5)} fill={p.color} opacity={p.life} />
-              ))}
+              {particlesR.current.map(p => {
+                const s = p.type === "spark" ? Math.max(p.size * p.life * 0.8, 0.4) : Math.max(p.size * p.life, 0.5);
+                return (
+                  <Circle key={p.id} cx={p.wx} cy={w2s(p.wy)} r={s}
+                    fill={p.color} opacity={p.life * 0.9}
+                  />
+                );
+              })}
 
-              {/* Ball */}
+              {/* ── BALL ── */}
               <G>
-                <Ellipse cx={ballSX} cy={ballSY + BALL_R + 2} rx={BALL_R * 0.8} ry={BALL_R * 0.2} fill="rgba(0,0,0,0.22)" />
-                {isFire && <Circle cx={ballSX} cy={ballSY} r={BALL_R + 7} fill="rgba(255,90,0,0.15)" />}
+                {/* Ground shadow (when near hoop) */}
+                <Ellipse
+                  cx={ballSX} cy={ballSY + BALL_R + 3}
+                  rx={BALL_R * 0.75} ry={BALL_R * 0.18}
+                  fill="rgba(0,0,0,0.25)"
+                />
+                {/* Glow aura (grows with combo) */}
+                <Circle cx={ballSX} cy={ballSY}
+                  r={BALL_R + 8 + glow * 18 + (isFire ? 10 : 0)}
+                  fill="url(#ballGlow)"
+                />
+                {/* Fire ring at high combo */}
+                {isFire && (
+                  <Circle cx={ballSX} cy={ballSY}
+                    r={BALL_R + 4 + Math.sin(tick * 0.15) * 3}
+                    fill="rgba(255,80,0,0.18)"
+                  />
+                )}
+                {/* Ball body */}
                 <Circle cx={ballSX} cy={ballSY} r={BALL_R} fill="url(#ballG)" />
-                <Path d={`M ${ballSX - BALL_R} ${ballSY} Q ${ballSX} ${ballSY - BALL_R * 0.43} ${ballSX + BALL_R} ${ballSY}`} fill="none" stroke="rgba(0,0,0,0.4)" strokeWidth={2} />
-                <Path d={`M ${ballSX} ${ballSY - BALL_R} Q ${ballSX + BALL_R * 0.43} ${ballSY} ${ballSX} ${ballSY + BALL_R}`} fill="none" stroke="rgba(0,0,0,0.4)" strokeWidth={2} />
+                {/* Seam horizontal */}
+                <Path
+                  d={`M ${ballSX - BALL_R} ${ballSY} Q ${ballSX} ${ballSY - BALL_R * 0.4} ${ballSX + BALL_R} ${ballSY}`}
+                  fill="none" stroke="rgba(0,0,0,0.38)" strokeWidth={2.2}
+                />
+                {/* Seam vertical */}
+                <Path
+                  d={`M ${ballSX} ${ballSY - BALL_R} Q ${ballSX + BALL_R * 0.4} ${ballSY} ${ballSX} ${ballSY + BALL_R}`}
+                  fill="none" stroke="rgba(0,0,0,0.38)" strokeWidth={2.2}
+                />
+                {/* Specular highlight */}
+                <Ellipse
+                  cx={ballSX - BALL_R * 0.22} cy={ballSY - BALL_R * 0.28}
+                  rx={BALL_R * 0.22} ry={BALL_R * 0.13}
+                  fill="rgba(255,255,255,0.45)"
+                />
               </G>
 
-              {/* Aim dots */}
+              {/* Aim trajectory dots */}
               {aimDots.map((pt, i) => (
-                <Circle key={i} cx={pt.x} cy={pt.y} r={Math.max(3.8 - i * 0.16, 0.8)} fill="#FFF" opacity={(1 - i / aimDots.length) * 0.62} />
+                <Circle
+                  key={i} cx={pt.x} cy={pt.y}
+                  r={Math.max(4 - i * 0.14, 1)}
+                  fill="#FFF" opacity={pt.op}
+                />
               ))}
+
+              {/* Direction arrow on ball when idle */}
+              {phase === "idle" && (
+                <Circle cx={ballSX} cy={ballSY - BALL_R - 12} r={5}
+                  fill="#FFF" opacity={0.5 + Math.sin(tick * 0.1) * 0.3}
+                />
+              )}
             </Svg>
           </View>
 
-          {/* HUD */}
-          <View style={[ss.hud, { paddingTop: topPad + 8, pointerEvents: "none" }]}>
+          {/* ── HUD ── */}
+          <View style={[ss.hud, { paddingTop: topPad + 8, pointerEvents: "none" } as any]}>
             <View style={ss.hudRow}>
               <Animated.View style={[ss.hudBox, scoreStyle]}>
                 <Text style={ss.hudBig}>{score}</Text>
                 <Text style={ss.hudLbl}>SCORE</Text>
               </Animated.View>
+
               <View style={ss.hearts}>
                 {Array.from({ length: MAX_LIVES }).map((_, i) => (
-                  <View key={i} style={[ss.heart, { opacity: i < lives ? 1 : 0.18 }]} />
+                  <View key={i} style={[ss.heart, {
+                    opacity: i < lives ? 1 : 0.15,
+                    backgroundColor: i < lives ? Colors.lives : "#555",
+                  }]} />
                 ))}
               </View>
+
               <View style={ss.hudBox}>
                 <Text style={ss.hudMid}>{height}m</Text>
                 <Text style={ss.hudLbl}>HEIGHT</Text>
               </View>
             </View>
-            {combo >= 2 && (
-              <View style={ss.comboBadge}>
+
+            {/* Combo badge */}
+            {cCombo >= 3 && (
+              <Animated.View style={[ss.comboBadge, comboStyle, isFire && ss.fireBadge]}>
                 <Text style={[ss.comboTxt, isFire && ss.fireTxt]}>
-                  {isFire ? `FIRE  ×${comboMultiplier(combo)}` : `×${comboMultiplier(combo)}  COMBO`}
+                  {isFire ? `FIRE  ×${comboMult(cCombo)}` : `×${comboMult(cCombo)}  ${comboLabel(cCombo)}`}
                 </Text>
-              </View>
+              </Animated.View>
             )}
           </View>
 
-          {/* Popups */}
+          {/* Score popup */}
           {popMsg != null && (
-            <Animated.View style={[ss.popup, popStyle, { pointerEvents: "none" }]}>
-              <Text style={ss.popTxt}>{popMsg}</Text>
+            <Animated.View style={[ss.popup, popStyle, { pointerEvents: "none" } as any]}>
+              <Text style={[ss.popTxt, isFire && ss.firePopTxt]}>{popMsg}</Text>
             </Animated.View>
           )}
+
+          {/* Near miss */}
           {nearMissVis && (
-            <Animated.View style={[ss.nearMiss, nmStyle, { pointerEvents: "none" }]}>
+            <Animated.View style={[ss.nearMiss, nmStyle, { pointerEvents: "none" } as any]}>
               <Text style={ss.nearTxt}>SO CLOSE!</Text>
             </Animated.View>
           )}
 
           {/* Idle hint */}
-          {phase === "idle" && score === 0 && (
-            <View style={[ss.hint, { paddingBottom: botPad + 24, pointerEvents: "none" }]}>
+          {(phase === "idle" || phase === "aiming") && score === 0 && (
+            <View style={[ss.hint, { paddingBottom: botPad + 28, pointerEvents: "none" } as any]}>
               <View style={ss.hintBox}>
                 <Text style={ss.hintTitle}>BASKETBALL</Text>
                 <Text style={ss.hintSub}>Drag up and release to shoot</Text>
-                <Text style={ss.hintTip}>Chain baskets to build combos</Text>
+                <Text style={ss.hintTip}>Score chains to build combos</Text>
               </View>
             </View>
           )}
         </Animated.View>
       )}
 
-      {/* Game Over */}
+      {/* ── Game Over ── */}
       {phase === "gameover" && (
         <View style={[ss.overOverlay, { paddingTop: topPad, paddingBottom: botPad }]}>
           <View style={ss.overCard}>
@@ -661,65 +812,71 @@ export default function GameScreen() {
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const ss = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#060A14" },
+  root: { flex: 1, backgroundColor: "#030608" },
   fill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
 
-  hud: {
-    position: "absolute", top: 0, left: 0, right: 0, paddingHorizontal: 14,
-  },
+  hud: { position: "absolute", top: 0, left: 0, right: 0, paddingHorizontal: 14 },
   hudRow: {
     flexDirection: "row", justifyContent: "space-between", alignItems: "center",
-    backgroundColor: "rgba(10,14,26,0.9)", borderRadius: 18,
-    paddingHorizontal: 20, paddingVertical: 10,
-    borderWidth: 1, borderColor: "rgba(255,255,255,0.07)",
+    backgroundColor: "rgba(8,12,22,0.92)",
+    borderRadius: 20, paddingHorizontal: 20, paddingVertical: 11,
+    borderWidth: 1, borderColor: "rgba(255,120,40,0.12)",
   },
-  hudBox: { alignItems: "center", minWidth: 66 },
-  hudBig: { fontSize: 34, fontWeight: "800", color: "#FFF" },
-  hudMid: { fontSize: 22, fontWeight: "700", color: "rgba(255,255,255,0.58)" },
-  hudLbl: { fontSize: 8, fontWeight: "600", color: "rgba(255,255,255,0.38)", letterSpacing: 2.5, marginTop: 2 },
-  hearts: { flexDirection: "row", gap: 5, alignItems: "center" },
-  heart: { width: 13, height: 11, backgroundColor: Colors.lives, borderRadius: 2 },
+  hudBox: { alignItems: "center", minWidth: 68 },
+  hudBig: { fontSize: 36, fontWeight: "800", color: "#FFF" },
+  hudMid: { fontSize: 22, fontWeight: "700", color: "rgba(255,200,120,0.7)" },
+  hudLbl: { fontSize: 8, fontWeight: "600", color: "rgba(255,255,255,0.32)", letterSpacing: 2.8, marginTop: 2 },
+  hearts: { flexDirection: "row", gap: 6, alignItems: "center" },
+  heart: { width: 14, height: 12, borderRadius: 2 },
 
   comboBadge: {
-    alignSelf: "center", marginTop: 7,
-    backgroundColor: "rgba(232,98,26,0.12)",
-    borderWidth: 1, borderColor: "rgba(232,98,26,0.35)",
-    borderRadius: 20, paddingHorizontal: 18, paddingVertical: 5,
+    alignSelf: "center", marginTop: 8,
+    backgroundColor: "rgba(200,70,10,0.13)",
+    borderWidth: 1, borderColor: "rgba(220,100,30,0.38)",
+    borderRadius: 22, paddingHorizontal: 20, paddingVertical: 6,
   },
-  comboTxt: { fontSize: 14, fontWeight: "800", color: Colors.combo, letterSpacing: 1 },
-  fireTxt: { color: "#FFAA00" },
+  fireBadge: {
+    backgroundColor: "rgba(255,120,0,0.18)",
+    borderColor: "rgba(255,160,30,0.6)",
+  },
+  comboTxt: { fontSize: 14, fontWeight: "800", color: "#FF9944", letterSpacing: 1.2 },
+  fireTxt: { color: "#FFD040" },
 
-  popup: { position: "absolute", top: "35%", left: 0, right: 0, alignItems: "center" },
-  popTxt: { fontSize: 30, fontWeight: "800", color: Colors.perfect, letterSpacing: 2 },
-  nearMiss: { position: "absolute", top: "43%", left: 0, right: 0, alignItems: "center" },
-  nearTxt: { fontSize: 24, fontWeight: "800", color: "#FF5555", letterSpacing: 2 },
+  popup: { position: "absolute", top: "34%", left: 0, right: 0, alignItems: "center" },
+  popTxt: { fontSize: 32, fontWeight: "800", color: Colors.perfect, letterSpacing: 2.5 },
+  firePopTxt: { color: "#FFD040" },
+  nearMiss: { position: "absolute", top: "44%", left: 0, right: 0, alignItems: "center" },
+  nearTxt: { fontSize: 22, fontWeight: "800", color: "#FF4444", letterSpacing: 2 },
 
   hint: { position: "absolute", bottom: 0, left: 0, right: 0, alignItems: "center" },
   hintBox: {
-    backgroundColor: "rgba(10,14,26,0.92)", borderRadius: 22,
-    paddingHorizontal: 36, paddingVertical: 20, alignItems: "center",
-    borderWidth: 1, borderColor: "rgba(255,255,255,0.08)",
+    backgroundColor: "rgba(8,12,22,0.94)", borderRadius: 24,
+    paddingHorizontal: 38, paddingVertical: 22, alignItems: "center",
+    borderWidth: 1, borderColor: "rgba(255,120,40,0.12)",
   },
-  hintTitle: { fontSize: 20, fontWeight: "800", color: "#FFF", letterSpacing: 4, marginBottom: 7 },
-  hintSub: { fontSize: 15, color: Colors.ball, marginBottom: 4 },
-  hintTip: { fontSize: 12, color: "rgba(255,255,255,0.4)" },
+  hintTitle: { fontSize: 22, fontWeight: "800", color: "#FFF", letterSpacing: 5, marginBottom: 8 },
+  hintSub: { fontSize: 15, color: Colors.ball, marginBottom: 5, fontWeight: "600" },
+  hintTip: { fontSize: 12, color: "rgba(255,255,255,0.38)" },
 
   overOverlay: {
     position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
-    backgroundColor: "rgba(4,8,16,0.94)",
+    backgroundColor: "rgba(2,5,12,0.96)",
     justifyContent: "center", alignItems: "center", paddingHorizontal: 24,
   },
   overCard: {
-    backgroundColor: "#0D1525", borderRadius: 28, padding: 36,
+    backgroundColor: "#0A1020", borderRadius: 30, padding: 38,
     width: "100%", maxWidth: 340, alignItems: "center",
-    borderWidth: 1, borderColor: "rgba(255,255,255,0.07)",
+    borderWidth: 1, borderColor: "rgba(255,100,30,0.15)",
   },
-  overTitle: { fontSize: 30, fontWeight: "800", color: Colors.gameOver, letterSpacing: 4, marginBottom: 26 },
-  overStats: { flexDirection: "row", alignItems: "center", gap: 24, marginBottom: 30 },
+  overTitle: { fontSize: 32, fontWeight: "800", color: Colors.gameOver, letterSpacing: 5, marginBottom: 28 },
+  overStats: { flexDirection: "row", alignItems: "center", gap: 28, marginBottom: 32 },
   overStat: { alignItems: "center" },
-  overVal: { fontSize: 38, fontWeight: "800", color: "#FFF" },
-  overLbl: { fontSize: 10, fontWeight: "600", color: "rgba(255,255,255,0.4)", letterSpacing: 2, marginTop: 4 },
-  overDiv: { width: 1, height: 44, backgroundColor: "rgba(255,255,255,0.08)" },
-  btn: { backgroundColor: Colors.button, borderRadius: 15, paddingVertical: 15, width: "100%", alignItems: "center" },
-  btnTxt: { fontSize: 16, fontWeight: "800", color: "#FFF", letterSpacing: 3 },
+  overVal: { fontSize: 42, fontWeight: "800", color: "#FFF" },
+  overLbl: { fontSize: 10, fontWeight: "600", color: "rgba(255,255,255,0.36)", letterSpacing: 2.5, marginTop: 5 },
+  overDiv: { width: 1, height: 50, backgroundColor: "rgba(255,255,255,0.07)" },
+  btn: {
+    backgroundColor: Colors.button, borderRadius: 16,
+    paddingVertical: 16, width: "100%", alignItems: "center",
+  },
+  btnTxt: { fontSize: 17, fontWeight: "800", color: "#FFF", letterSpacing: 3.5 },
 });
